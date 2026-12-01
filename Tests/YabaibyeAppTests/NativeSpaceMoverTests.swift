@@ -103,6 +103,21 @@ final class NativeSpaceMoverTests: XCTestCase {
                 try assertFrame(AX.frame(element), equals: initialFrame)
                 showFixture = false
                 print("PASS live: zoom kept \(padding) pt outer padding and restored the original frame")
+
+                // Gemini reports attributeUnsupported for AXSize even after resizing.
+                let resized = try await AX.applyFrames([(element, expected)]) { window, attribute, value in
+                    let result = AXUIElementSetAttributeValue(window, attribute, value)
+                    if attribute as String == kAXSizeAttribute, result == .success { return .attributeUnsupported }
+                    return result
+                }
+                XCTAssertTrue(resized, "Confirmed geometry must take precedence over a write error")
+                try assertFrame(AX.frame(element), equals: expected)
+                let unchanged = try await AX.applyFrames([(element, initialFrame)]) { _, _, _ in .attributeUnsupported }
+                XCTAssertFalse(unchanged, "A window that stays at the wrong size must fail verification")
+                let restored = try await AX.applyFrames([(element, initialFrame)])
+                XCTAssertTrue(restored)
+                try assertFrame(AX.frame(element), equals: initialFrame)
+                print("PASS live: actual geometry distinguishes successful and failed resize reports")
             }
             manager.execute(.moveToSpace(number))
             try await waitForIdle(manager)
