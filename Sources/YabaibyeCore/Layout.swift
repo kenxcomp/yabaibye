@@ -2,6 +2,11 @@ import Foundation
 import CoreGraphics
 
 public enum Layout {
+    static func paddedBounds(_ bounds: CGRect, padding: CGFloat) -> CGRect {
+        let safePadding = padding.isFinite ? max(0, padding) : 10
+        let inset = min(safePadding, min(bounds.width, bounds.height) / 4)
+        return bounds.insetBy(dx: inset, dy: inset)
+    }
     // Three windows use two columns with a stacked pair; four form a 2 x 2 grid.
     public static func frames(count: Int, in bounds: CGRect, gap: CGFloat = 10) -> [CGRect] {
         guard count > 0 else { return [] }

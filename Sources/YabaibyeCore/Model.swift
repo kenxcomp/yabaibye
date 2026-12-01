@@ -72,7 +72,7 @@ public struct Binding: Equatable, Codable {
         case .focusSpace(let n): return "切换到 Space \(n)"
         case .moveToSpace(let n): return "移窗到 Space \(n)"
         case .toggleFloat: return "平铺 / 浮动"
-        case .toggleZoom: return "铺满桌面 / 恢复"
+        case .toggleZoom: return "放大窗口 / 恢复"
         case .cycle(let n, let secondary): return (secondary ? "另一屏幕" : "当前屏幕") + (n < 0 ? "：上个 Space" : "：下个 Space")
         case .swap(let direction): return "交换窗口：" + [Direction.left:"←", .right:"→", .up:"↑", .down:"↓"][direction]!
         }

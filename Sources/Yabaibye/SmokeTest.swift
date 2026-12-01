@@ -81,8 +81,11 @@ import YabaibyeCore
                     let beforeZoom = managed.map { AX.frame($0.element) }
                     fixtureManager.execute(.toggleZoom)
                     try await waitForIdle(fixtureManager)
-                    guard let zoom = AX.frame(managed[0].element), abs(zoom.width - screen.axVisibleFrame.width) < 3,
-                          abs(zoom.height - screen.axVisibleFrame.height) < 3 else { throw AppFailure("放大窗口未铺满当前桌面") }
+                    let padding = CGFloat(LayoutSpacing.load().padding)
+                    let zoomTarget = screen.axVisibleFrame.insetBy(dx: padding, dy: padding)
+                    guard let zoom = AX.frame(managed[0].element), abs(zoom.minX - zoomTarget.minX) < 3,
+                          abs(zoom.minY - zoomTarget.minY) < 3, abs(zoom.width - zoomTarget.width) < 3,
+                          abs(zoom.height - zoomTarget.height) < 3 else { throw AppFailure("放大窗口未保留设置的外边距") }
                     fixtureManager.execute(.toggleZoom)
                     try await waitForIdle(fixtureManager)
                     guard managed.enumerated().allSatisfy({ index, window in

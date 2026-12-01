@@ -32,6 +32,12 @@ final class NativeSpaceMoverTests: XCTestCase {
 
     /// Opt-in: only this test's window is moved. Original desktops are restored.
     @MainActor func testLiveMoveToSpaceTwoAndOtherDisplay() async throws {
+        try await verifyLiveMove(fixedSize: false, preferredSpace: 2)
+    }
+    @MainActor func testLiveMoveFixedSizeWindowToSpaceFive() async throws {
+        try await verifyLiveMove(fixedSize: true, preferredSpace: 5)
+    }
+    @MainActor private func verifyLiveMove(fixedSize: Bool, preferredSpace: Int) async throws {
         guard ProcessInfo.processInfo.environment["YABAIBYE_RUN_SPACE_INTEGRATION"] == "1",
               let fixtureApp = ProcessInfo.processInfo.environment["YABAIBYE_MOVE_FIXTURE_APP"] else {
             throw XCTSkip("Requires an authorized GUI session; set YABAIBYE_RUN_SPACE_INTEGRATION=1")
@@ -40,13 +46,16 @@ final class NativeSpaceMoverTests: XCTestCase {
         _ = NSApplication.shared
         let previous = NSWorkspace.shared.frontmostApplication
         let spaces = Spaces(), before = try Spaces().snapshot()
-        guard let target = SpaceRouter.numbered(2, displays: before) else { throw XCTSkip("Needs Space 2") }
+        let requested = SpaceRouter.numbered(preferredSpace, displays: before)
+        let number = requested == nil ? 2 : preferredSpace
+        guard let target = SpaceRouter.numbered(number, displays: before) else { throw XCTSkip("Needs Space 2") }
         guard Bundle(path: fixtureApp)?.bundleIdentifier == "com.kenxcomp.yabaibye.nativefixture" else { throw AppFailure("Unexpected fixture application") }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("YabaibyeSpaceTest-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let metadata = directory.appendingPathComponent("window.json")
         let stopFile = directory.appendingPathComponent("stop")
-        let launch = Process(); launch.executableURL = URL(fileURLWithPath: "/usr/bin/open"); launch.arguments = ["-n", fixtureApp, "--args", directory.path]
+        let launch = Process(); launch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        launch.arguments = ["-n", fixtureApp, "--args", directory.path, fixedSize ? "fixed" : "resizable"]
         try launch.run(); launch.waitUntilExit()
         defer { try? Data().write(to: stopFile) }
         for _ in 0..<40 {
@@ -55,18 +64,47 @@ final class NativeSpaceMoverTests: XCTestCase {
         }
         let data = try JSONSerialization.jsonObject(with: Data(contentsOf: metadata)) as! [String: NSNumber]
         let pid = data["pid"]!.int32Value, wid = data["window"]!.uint32Value
-        guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.kenxcomp.yabaibye.nativefixture" else { throw AppFailure("Fixture process is no longer running") }
+        guard let fixture = NSRunningApplication(processIdentifier: pid),
+              fixture.bundleIdentifier == "com.kenxcomp.yabaibye.nativefixture" else { throw AppFailure("Fixture process is no longer running") }
         let root = AXUIElementCreateApplication(pid)
-        guard let element = (AX.value(root, kAXWindowsAttribute) as? [AXUIElement])?.first(where: { Windows.make($0, pid: pid)?.id == wid }),
-              let managed = Windows.make(element, pid: pid) else { XCTFail("Cannot identify external fixture window"); return }
+        guard let element = (AX.value(root, kAXWindowsAttribute) as? [AXUIElement])?.first(where: { Windows.make($0, pid: pid, requiresResizable: false)?.id == wid }),
+              let managed = Windows.make(element, pid: pid, requiresResizable: false) else { XCTFail("Cannot identify external fixture window"); return }
+        XCTAssertEqual(Windows.make(element, pid: pid) == nil, fixedSize, "Only resizable windows should enter tiling")
         let original = spaces.memberships(managed.id)
+        XCTAssertNotEqual(original, [target.desktop.id], "Fixture must start outside the target Space")
         let initialFrame = AX.frame(managed.element)
-        let manager = WindowManager(visibleWindows: { [] }, focusedWindow: { Windows.make(element, pid: pid) },
-                                    persistLayouts: false, allowedWindows: [managed.identity], registerHotkeys: false)
+        var showFixture = false
+        let manager = WindowManager(visibleWindows: { showFixture ? [managed] : [] }, persistLayouts: false,
+                                    allowedWindows: [managed.identity], registerHotkeys: false)
         var caught: Error?
         do {
+            fixture.activate(options: [])
+            for _ in 0..<20 {
+                if manager.focusedWindow(forMove: true)?.identity == managed.identity { break }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            guard manager.focusedWindow(forMove: true)?.identity == managed.identity else {
+                throw AppFailure("Fixture did not receive focus (frontmost=\(fixture.isActive), focusedWindow=\(AX.element(root, kAXFocusedWindowAttribute) != nil))")
+            }
             try manager.start()
-            manager.execute(.moveToSpace(2))
+            if !fixedSize, let initialFrame, let screen = Windows.screen(for: initialFrame) {
+                showFixture = true
+                let padding = CGFloat(LayoutSpacing.load().padding)
+                let expected = screen.axVisibleFrame.insetBy(dx: padding, dy: padding)
+                manager.execute(.toggleZoom)
+                try await waitForIdle(manager)
+                try assertFrame(AX.frame(element), equals: expected)
+                // A forced refresh must also preserve the configured padding.
+                manager.refresh(force: true)
+                try await waitForIdle(manager)
+                try assertFrame(AX.frame(element), equals: expected)
+                manager.execute(.toggleZoom)
+                try await waitForIdle(manager)
+                try assertFrame(AX.frame(element), equals: initialFrame)
+                showFixture = false
+                print("PASS live: zoom kept \(padding) pt outer padding and restored the original frame")
+            }
+            manager.execute(.moveToSpace(number))
             try await waitForIdle(manager)
             XCTAssertEqual(spaces.memberships(managed.id), [target.desktop.id], manager.status)
             if let initialFrame, let movedFrame = AX.frame(managed.element) {
@@ -74,12 +112,12 @@ final class NativeSpaceMoverTests: XCTestCase {
                 XCTAssertLessThan(abs(movedFrame.minY - initialFrame.minY), 3)
             }
             XCTAssertEqual(try spaces.snapshot().map(\.current), before.map(\.current), "Move must restore active desktops")
-            print("PASS live: production moveToSpace(2), membership confirmed and desktops restored")
+            print("Live moveToSpace(\(number)) for \(fixedSize ? "fixed-size" : "resizable") window: \(manager.status)")
             if before.count > 1, let other = before.first(where: { $0.uuid != target.display.uuid }),
                let index = other.spaces.firstIndex(where: { $0.type == 0 && $0.id != other.current }) {
                 print("LIVE stage: activate same-display destination before cross-display move")
                 try await spaces.focus(target, forceMissionControl: true)
-                guard let fresh = Windows.make(element, pid: pid) else { throw AppFailure("Test window disappeared") }
+                guard let fresh = Windows.make(element, pid: pid, requiresResizable: false) else { throw AppFailure("Test window disappeared") }
                 let cross = SpaceTarget(display: other, desktop: other.spaces[index], missionControlIndex: index)
                 let priorCross = try spaces.snapshot().map(\.current)
                 print("LIVE stage: move fixture across displays")
@@ -91,7 +129,7 @@ final class NativeSpaceMoverTests: XCTestCase {
             } else { try await spaces.focus(target, forceMissionControl: true) }
             if let home = before.first(where: { $0.spaces.contains(where: { original.contains($0.id) }) }),
                let index = home.spaces.firstIndex(where: { original.contains($0.id) }),
-               let fresh = Windows.make(element, pid: pid) {
+               let fresh = Windows.make(element, pid: pid, requiresResizable: false) {
                 try await spaces.move(fresh, to: SpaceTarget(display: home, desktop: home.spaces[index], missionControlIndex: index))
                 XCTAssertEqual(spaces.memberships(managed.id), original)
                 print("PASS live: test window returned to original Space")
@@ -106,6 +144,13 @@ final class NativeSpaceMoverTests: XCTestCase {
         }
         previous?.activate(options: [])
         if let caught { throw caught }
+    }
+    private func assertFrame(_ actual: CGRect?, equals expected: CGRect) throws {
+        let actual = try XCTUnwrap(actual)
+        XCTAssertEqual(actual.minX, expected.minX, accuracy: 3)
+        XCTAssertEqual(actual.minY, expected.minY, accuracy: 3)
+        XCTAssertEqual(actual.width, expected.width, accuracy: 3)
+        XCTAssertEqual(actual.height, expected.height, accuracy: 3)
     }
     @MainActor private func waitForIdle(_ manager: WindowManager) async throws {
         for _ in 0..<400 {

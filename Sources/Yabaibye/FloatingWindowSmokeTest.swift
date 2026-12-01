@@ -58,7 +58,9 @@ import YabaibyeCore
         }
         manager.execute(.toggleZoom)
         try await idle(manager)
-        guard close(AX.frame(fresh.element), screen.axVisibleFrame) else { throw AppFailure("浮动窗口无法放大") }
+        let padding = CGFloat(LayoutSpacing.load().padding)
+        let zoomTarget = screen.axVisibleFrame.insetBy(dx: padding, dy: padding)
+        guard close(AX.frame(fresh.element), zoomTarget) else { throw AppFailure("浮动窗口放大后未保留设置的外边距") }
         manager.execute(.toggleFloat)
         try await idle(manager)
         let all = existing + [fresh]

@@ -118,10 +118,7 @@ public struct TileLayout: Equatable, Codable {
     }
     public func frames(in bounds: CGRect, gap: CGFloat = 10, padding: CGFloat? = nil) -> [String: CGRect] {
         guard bounds.width > 0, bounds.height > 0 else { return [:] }
-        let requestedPadding = padding ?? gap
-        let safePadding = requestedPadding.isFinite ? max(0, requestedPadding) : 10
         let requestedGap = gap.isFinite ? max(0, gap) : 10
-        let inset = min(safePadding, min(bounds.width, bounds.height) / 4)
         var result: [String: CGRect] = [:]
         func visit(_ node: Node, _ rect: CGRect) {
             switch node {
@@ -139,7 +136,7 @@ public struct TileLayout: Equatable, Codable {
                 }
             }
         }
-        if let root { visit(root, bounds.insetBy(dx: inset, dy: inset)) }
+        if let root { visit(root, Layout.paddedBounds(bounds, padding: padding ?? gap)) }
         return result
     }
 }

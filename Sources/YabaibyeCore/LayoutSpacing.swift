@@ -8,6 +8,9 @@ public struct LayoutSpacing: Equatable {
         self.padding = min(100, max(0, padding))
         self.gap = min(100, max(0, gap))
     }
+    public func paddedBounds(in bounds: CGRect) -> CGRect {
+        Layout.paddedBounds(bounds, padding: CGFloat(padding))
+    }
     public static func load(from defaults: UserDefaults = .standard) -> LayoutSpacing {
         func number(_ key: String) -> Int {
             guard let number = defaults.object(forKey: key) as? NSNumber, number.doubleValue.isFinite else { return 10 }

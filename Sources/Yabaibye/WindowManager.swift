@@ -38,12 +38,14 @@ import YabaibyeCore
     private let snapshotProvider: @MainActor () -> WindowSnapshot
     private let initialWindowIDs: @MainActor () -> Set<String>?
     private let rawFocusedWindow: @MainActor () -> ManagedWindow?
+    private let rawFocusedWindowForMove: @MainActor () -> ManagedWindow?
     private let allowedWindows: Set<String>?
     private let registerHotkeys: Bool
     private let managesUserPreferences: Bool
     private let applyFrames: @MainActor ([(AXUIElement, CGRect)]) async throws -> Bool
-    func focusedWindow() -> ManagedWindow? {
-        guard let window = rawFocusedWindow(), allowedWindows?.contains(window.identity) ?? true else { return nil }
+    func focusedWindow(forMove: Bool = false) -> ManagedWindow? {
+        let candidate = forMove ? rawFocusedWindowForMove() : rawFocusedWindow()
+        guard let window = candidate, allowedWindows?.contains(window.identity) ?? true else { return nil }
         return window
     }
     var isIdle: Bool { !busy && !isLayingOut && !isRemembering }
@@ -67,7 +69,7 @@ import YabaibyeCore
         refresh(force: true)
     }
     init(visibleWindows: (@MainActor () -> [ManagedWindow])? = nil,
-         focusedWindow: @escaping @MainActor () -> ManagedWindow? = { Windows.focused() },
+         focusedWindow: (@MainActor () -> ManagedWindow?)? = nil,
          persistLayouts: Bool = true, layoutStore: LayoutPersistence? = nil,
          snapshotProvider: (@MainActor () -> WindowSnapshot)? = nil,
          allowedWindows: Set<String>? = nil, registerHotkeys: Bool = true,
@@ -92,7 +94,8 @@ import YabaibyeCore
             }
         } else { self.initialWindowIDs = { Windows.existingWindowIDs() } }
         self.tilingPolicy = persistence?.tilingPolicy
-        self.rawFocusedWindow = focusedWindow
+        self.rawFocusedWindow = focusedWindow ?? { Windows.focused() }
+        self.rawFocusedWindowForMove = focusedWindow ?? { Windows.focused(requiresResizable: false) }
         self.allowedWindows = allowedWindows; self.registerHotkeys = registerHotkeys
         self.managesUserPreferences = persistLayouts; self.applyFrames = applyFrames
         // Practice, smoke tests and injected providers never read or alter the user's workspace archive.
@@ -195,7 +198,7 @@ import YabaibyeCore
                 case .focusSpace(let number), .moveToSpace(let number):
                     guard let target = SpaceRouter.numbered(number, displays: displays) else { throw AppFailure("Space \(number) 不存在；请先在 Mission Control 创建桌面。") }
                     if case .moveToSpace = command {
-                        guard let window = self.focusedWindow() else { throw AppFailure("前台没有可移动的标准窗口。") }
+                        guard let window = self.focusedWindow(forMove: true) else { throw AppFailure("前台没有可移动的标准窗口。") }
                         try await self.restoreZoom(for: window)
                         try await self.spaces.move(window, to: target)
                         self.report("窗口已移到 Space \(number)")
@@ -252,13 +255,14 @@ import YabaibyeCore
                         // Keep the tree intact; refresh pauses this Space's other tiles while zoomed.
                         let saved = AX.frame(window.element) ?? window.frame
                         self.zoomed[space] = ZoomedWindow(window: window, restoreFrame: saved)
-                        guard try await AX.applyFrames([(window.element, screen.axVisibleFrame)]) else {
+                        let target = LayoutSpacing.load().paddedBounds(in: screen.axVisibleFrame)
+                        guard try await AX.applyFrames([(window.element, target)]) else {
                             self.zoomed.removeValue(forKey: space)
                             _ = try await AX.applyFrames([(window.element, saved)])
-                            throw AppFailure("该窗口的尺寸限制不允许铺满屏幕。")
+                            throw AppFailure("该窗口的尺寸限制不允许按当前留白设置放大。")
                         }
                         _ = AXUIElementPerformAction(window.element, kAXRaiseAction as CFString)
-                        self.report("窗口已铺满当前桌面；再次按放大快捷键恢复")
+                        self.report("窗口已放大；再次按放大快捷键恢复")
                     }
                 case .swap(let direction):
                     if let window = self.focusedWindow() { try await self.restoreZoom(for: window) }
@@ -333,9 +337,10 @@ import YabaibyeCore
                     applications.removeValue(forKey: display.current)
                 } else if let frame = AX.frame(source.element), memberships[source.id] == [display.current],
                           Windows.screen(for: frame)?.displayID == screen.displayID {
-                    if abs(frame.minX - screen.axVisibleFrame.minX) > 3 || abs(frame.minY - screen.axVisibleFrame.minY) > 3 ||
-                        abs(frame.width - screen.axVisibleFrame.width) > 3 || abs(frame.height - screen.axVisibleFrame.height) > 3 {
-                        batches.append(Batch(space: display.current, layout: nil, signature: "", requests: [(source.element, screen.axVisibleFrame)]))
+                    let target = spacing.paddedBounds(in: screen.axVisibleFrame)
+                    if abs(frame.minX - target.minX) > 3 || abs(frame.minY - target.minY) > 3 ||
+                        abs(frame.width - target.width) > 3 || abs(frame.height - target.height) > 3 {
+                        batches.append(Batch(space: display.current, layout: nil, signature: "", requests: [(source.element, target)]))
                     }
                     continue
                 } else {

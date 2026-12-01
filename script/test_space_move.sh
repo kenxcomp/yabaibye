@@ -18,4 +18,4 @@ import pathlib, plistlib, sys
 PY
 codesign --force --options runtime --sign - "$FIXTURE_APP"
 YABAIBYE_RUN_SPACE_INTEGRATION=1 YABAIBYE_MOVE_FIXTURE_APP="$FIXTURE_APP" \
-    swift test --filter NativeSpaceMoverTests/testLiveMoveToSpaceTwoAndOtherDisplay
+    swift test --filter 'NativeSpaceMoverTests/testLiveMove'

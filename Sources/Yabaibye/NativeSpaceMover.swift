@@ -61,19 +61,26 @@ import OSLog
         }
         return false
     }
+    private func titleCandidates(in frame: CGRect) -> [CGPoint] {
+        // Custom toolbars may be draggable only left of center. Keep sampling
+        // near the top edge and still require the exact-window AX hit below.
+        [CGPoint(x: frame.maxX - 80, y: frame.minY + 12),
+         CGPoint(x: frame.midX, y: frame.minY + 8),
+         CGPoint(x: frame.maxX - 35, y: frame.minY + 8),
+         CGPoint(x: frame.minX + frame.width * 0.33, y: frame.minY + 12),
+         CGPoint(x: frame.minX + frame.width * 0.4, y: frame.minY + 12),
+         CGPoint(x: frame.minX + frame.width * 0.28, y: frame.minY + 8)]
+    }
     private func begin(_ window: ManagedWindow, drag: NativeWindowDrag) async throws {
         // AX frame/focus can update before the presentation and hit-test tree
         // after a desktop or display transition. Never click through that gap.
         for _ in 0..<12 {
             guard let frame = AX.frame(window.element) else { throw AppFailure("窗口已关闭。") }
-            let points = [CGPoint(x: frame.maxX - 80, y: frame.minY + 12), CGPoint(x: frame.midX, y: frame.minY + 8), CGPoint(x: frame.maxX - 35, y: frame.minY + 8)]
-            if points.contains(where: { safeTitlePoint($0, window: window) }) { break }
+            if titleCandidates(in: frame).contains(where: { safeTitlePoint($0, window: window) }) { break }
             try await wait(0.1)
         }
         guard let frame = AX.frame(window.element), let screen = Windows.screen(for: frame) else { throw AppFailure("窗口已关闭。") }
-        let candidates = [CGPoint(x: frame.maxX - 80, y: frame.minY + 12),
-                          CGPoint(x: frame.midX, y: frame.minY + 8),
-                          CGPoint(x: frame.maxX - 35, y: frame.minY + 8)]
+        let candidates = titleCandidates(in: frame)
         for point in candidates where screen.axVisibleFrame.contains(point) && safeTitlePoint(point, window: window) {
             try Task.checkCancellation()
             try drag.begin(at: point)

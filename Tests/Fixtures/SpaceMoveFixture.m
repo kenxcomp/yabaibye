@@ -9,10 +9,12 @@
 @implementation SpaceMoveFixture
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     NSArray *arguments = NSProcessInfo.processInfo.arguments;
-    if (arguments.count != 2) { [NSApp terminate:nil]; return; }
+    if (arguments.count != 3) { [NSApp terminate:nil]; return; }
     self.directory = [NSURL fileURLWithPath:arguments[1] isDirectory:YES];
+    NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable;
+    if ([arguments[2] isEqualToString:@"resizable"]) style |= NSWindowStyleMaskResizable;
     self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(180, 240, 520, 360)
-        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
+        styleMask:style
         backing:NSBackingStoreBuffered defer:NO];
     self.window.title = @"Yabaibye 移窗回归（仅测试窗口，自动关闭）";
     self.window.releasedWhenClosed = NO;

@@ -106,11 +106,11 @@ struct WindowSnapshot {
 }
 
 @MainActor enum Windows {
-    static func focused() -> ManagedWindow? {
+    static func focused(requiresResizable: Bool = true) -> ManagedWindow? {
         guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         guard let element = AX.element(root, kAXFocusedWindowAttribute) else { return nil }
-        return make(element, pid: app.processIdentifier)
+        return make(element, pid: app.processIdentifier, requiresResizable: requiresResizable)
     }
     static func restoreFocus(_ window: ManagedWindow) async throws {
         guard let app = NSRunningApplication(processIdentifier: window.pid), !app.isTerminated,
@@ -127,20 +127,20 @@ struct WindowSnapshot {
         // returns, otherwise a repeated shortcut could identify the wrong source display.
         for _ in 0..<20 {
             try Task.checkCancellation()
-            if focused()?.identity == window.identity { return }
+            if focused(requiresResizable: false)?.identity == window.identity { return }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        let actual = focused()?.identity ?? "none"
+        let actual = focused(requiresResizable: false)?.identity ?? "none"
         throw AppFailure("另一屏幕已切换，但原窗口未能恢复焦点（main=\(mainResult.rawValue), front=\(frontResult.rawValue), focus=\(focusResult.rawValue), expected=\(window.identity), actual=\(actual)）。")
     }
     enum Inspection {
         case managed(ManagedWindow), excluded, unavailable
     }
-    static func make(_ element: AXUIElement, pid: pid_t) -> ManagedWindow? {
-        if case .managed(let window) = inspect(element, pid: pid) { return window }
+    static func make(_ element: AXUIElement, pid: pid_t, requiresResizable: Bool = true) -> ManagedWindow? {
+        if case .managed(let window) = inspect(element, pid: pid, requiresResizable: requiresResizable) { return window }
         return nil
     }
-    static func inspect(_ element: AXUIElement, pid: pid_t) -> Inspection {
+    static func inspect(_ element: AXUIElement, pid: pid_t, requiresResizable: Bool = true) -> Inspection {
         guard let subrole = AX.value(element, kAXSubroleAttribute) as? String else { return .unavailable }
         guard subrole == kAXStandardWindowSubrole else { return .excluded }
         guard let minimized = AX.value(element, kAXMinimizedAttribute) as? Bool else { return .unavailable }
@@ -152,9 +152,11 @@ struct WindowSnapshot {
         if fullScreen as? Bool == true { return .excluded }
         guard let frame = AX.frame(element) else { return .unavailable }
         guard frame.width > 80, frame.height > 60 else { return .excluded }
-        var settable = DarwinBoolean(false)
-        guard AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &settable) == .success else { return .unavailable }
-        guard settable.boolValue else { return .excluded }
+        if requiresResizable {
+            var settable = DarwinBoolean(false)
+            guard AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &settable) == .success else { return .unavailable }
+            guard settable.boolValue else { return .excluded }
+        }
         let id = YBWindowID(element)
         guard id != 0 else { return .unavailable }
         return .managed(ManagedWindow(id: id, pid: pid, element: element, frame: frame))

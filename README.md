@@ -144,7 +144,7 @@ Yes, within the tested configuration. Numbered Spaces are shared across displays
 
 ### Does Option+Return create a native fullscreen Space?
 
-No. It enlarges the active window within the current desktop's usable area, keeping the menu bar and Dock available. Press it again to restore the previous layout or floating-window frame.
+It enlarges the active window within the current desktop's usable area using the configured outer padding. Press it again to restore the previous layout or floating-window frame.
 
 ### Where can I download it or install it with Homebrew?
 
