@@ -228,6 +228,7 @@ import YabaibyeCore
             "sipStatus": sipStatus(), "version": appVersion, "build": appBuild, "os": ProcessInfo.processInfo.operatingSystemVersionString,
             "accessibilityTrusted": AXIsProcessTrusted(), "postEventsAllowed": CGPreflightPostEventAccess(),
             "spaceReadSymbols": YBHasSpaceReadAPI(), "spaceMoveSymbols": YBHasWindowMoveAPI(), "bridgedWindowMoveAPI": YBHasBridgedWindowMoveAPI(),
+            "nativeMoveFallbackActive": Spaces.prefersNativeMoves,
             "separateSpaces": NSScreen.screensHaveSeparateSpaces, "conflictingProcesses": WindowManager.conflicts(),
             "screens": NSScreen.screens.map { ["uuid": $0.uuid, "id": $0.displayID, "frame": NSStringFromRect($0.frame)] as [String: Any] }
         ]

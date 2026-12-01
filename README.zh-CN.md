@@ -1,5 +1,7 @@
 # Yabaibye — macOS 平铺窗口管理器
 
+移窗兼容性：当系统拒绝私有移窗接口时，Yabaibye 会使用原生标题栏拖拽配合系统“向左/向右移动一个空间”快捷键。过程中会短暂切换桌面，再恢复原桌面；须启用系统的左右桌面快捷键。移窗完成以窗口真实 Space 归属为准，无法安全拖拽的自定义标题栏会提示失败。SIP 保持开启。
+
 [English](README.md) | **简体中文**
 
 [![macOS CI](https://github.com/kenxcomp/yabaibye/actions/workflows/ci.yml/badge.svg)](https://github.com/kenxcomp/yabaibye/actions)

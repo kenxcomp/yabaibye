@@ -1,5 +1,7 @@
 # Yabaibye — macOS Tiling Window Manager
 
+Space-move compatibility: when macOS rejects the private move bridge, Yabaibye falls back to a native title-bar drag with the system's left/right Space shortcuts. This briefly changes desktops and then restores them; those system shortcuts must be enabled. Success requires verified window membership in the destination Space. Custom title bars without a safe draggable area report a failure. SIP remains enabled.
+
 **A native macOS window manager for grid tiling, drag-to-split layouts, and keyboard control of Spaces — designed to keep System Integrity Protection (SIP) enabled.**
 
 **English** | [简体中文](README.zh-CN.md)

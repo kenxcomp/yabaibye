@@ -3,6 +3,7 @@ import SpaceBridge
 import YabaibyeCore
 
 @MainActor final class Spaces {
+    private(set) static var prefersNativeMoves = false
     func snapshot() throws -> [DisplaySpaces] {
         guard YBHasSpaceReadAPI(), let rows = YBCopyDisplays() as? [[String: Any]] else {
             throw AppFailure("当前 macOS 无法读取原生 Space；请查看诊断。")
@@ -90,11 +91,16 @@ import YabaibyeCore
         }
         throw AppFailure("未找到 Mission Control 的 Space 按钮；请检查权限和系统版本。")
     }
-    private func focusUsingSystemShortcut(_ target: SpaceTarget, screen: NSScreen) async throws -> Bool {
+    func focusWhileDragging(_ target: SpaceTarget, screen: NSScreen) async throws {
+        guard try await focusUsingSystemShortcut(target, screen: screen, positionCursor: false) else {
+            throw AppFailure("请在系统键盘快捷键中启用‘向左/向右移动一个空间’，再重试移窗。")
+        }
+    }
+    private func focusUsingSystemShortcut(_ target: SpaceTarget, screen: NSScreen, positionCursor: Bool = true) async throws -> Bool {
         guard CGPreflightPostEventAccess(), missionControl() == nil else { return false }
         let originalCursor = CGEvent(source: nil)?.location ?? .zero
-        CGWarpMouseCursorPosition(CGPoint(x: screen.axVisibleFrame.midX, y: screen.axVisibleFrame.midY))
-        defer { CGWarpMouseCursorPosition(originalCursor) }
+        if positionCursor { CGWarpMouseCursorPosition(CGPoint(x: screen.axVisibleFrame.midX, y: screen.axVisibleFrame.midY)) }
+        defer { if positionCursor { CGWarpMouseCursorPosition(originalCursor) } }
         for _ in 0..<target.display.spaces.count {
             let before = try snapshot()
             guard let display = before.first(where: { $0.uuid == target.display.uuid }),
@@ -138,17 +144,18 @@ import YabaibyeCore
         }
         if original.contains(target.desktop.id) { return }
         // The modern WindowManager bridge also supports moves across displays.
-        if YBHasWindowMoveAPI(), YBHasBridgedWindowMoveAPI() || screen(for: target.display)?.displayID == Windows.screen(for: window.frame)?.displayID {
+        if !Self.prefersNativeMoves, YBHasWindowMoveAPI(), YBHasBridgedWindowMoveAPI() || screen(for: target.display)?.displayID == Windows.screen(for: window.frame)?.displayID {
             let result = YBMoveWindow(window.id, target.desktop.id)
             for _ in 0..<35 {
                 try await wait()
                 if memberships(window.id) == [target.desktop.id] { return }
             }
-            guard memberships(window.id) == original else {
+            guard checkedMemberships(window.id) == original else {
                 throw AppFailure("移窗返回 \(result)，窗口所在 Space 已变化；请检查后重试。")
             }
         }
-        throw AppFailure("当前系统未确认移窗成功；请运行自检检查系统兼容性。")
+        Self.prefersNativeMoves = true
+        try await NativeSpaceMover(spaces: self).move(window, to: target)
     }
     static func key(_ code: CGKeyCode) {
         for down in [true, false] {
