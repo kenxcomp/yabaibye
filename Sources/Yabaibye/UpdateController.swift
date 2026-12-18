@@ -8,7 +8,15 @@ import YabaibyeCore
     private var task: Task<Void, Never>?
     private var progress: NSPanel?
     private var progressLabel: NSTextField?
-    private var workingDirectory: URL?
+    private var startup: Task<Void, Never>?
+    private var prepared: (root: URL, version: UpdateVersion)?
+    var canCancelDownload: Bool { background && isBusy }
+    func cancelDownload() { if canCancelDownload { task?.cancel() } }
+    private var background = false
+    var menuTitle: String {
+        if let version = prepared?.version { return "立即更新到 \(version.version) 并重启" }
+        return "检查更新…"
+    }
     private var handedOff = false
     var canInstall: () -> Bool = { true }
     var changed: (() -> Void)?
@@ -19,7 +27,12 @@ import YabaibyeCore
     }
     var automaticallyChecks: Bool {
         get { UserDefaults.standard.object(forKey: "updater.automatic") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "updater.automatic"); changed?() }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "updater.automatic")
+            if !newValue, background { task?.cancel() }
+            if newValue { checkIfDue() }
+            changed?()
+        }
     }
     func start() {
         timer?.invalidate()
@@ -27,19 +40,40 @@ import YabaibyeCore
             Task { @MainActor in self?.checkIfDue() }
         }
         self.timer = timer; RunLoop.main.add(timer, forMode: .common)
-        task = Task { [weak self] in
+        startup = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 30_000_000_000)
             guard !Task.isCancelled else { return }
             self?.checkIfDue()
         }
-        if let message = UserDefaults.standard.string(forKey: "updater.installError") {
-            UserDefaults.standard.removeObject(forKey: "updater.installError")
+        let defaults = UserDefaults.standard
+        let expected = defaults.string(forKey: "updater.expected")
+        defaults.removeObject(forKey: "updater.expected")
+        if let message = defaults.string(forKey: "updater.installError") {
+            defaults.removeObject(forKey: "updater.installError")
+            record(message)
             Task { [weak self] in self?.showMessage("更新未完成", message) }
+        } else if let expected, let version = currentVersion {
+            let success = expected == "\(version.version) (\(version.build))"
+            let message = success ? "已更新至 Yabaibye \(expected)" : "更新未完成，当前版本为 \(version.version)（\(version.build)）。请重新检查更新。"
+            record(message)
+            Task { [weak self] in self?.showMessage(success ? "更新成功" : "更新未完成", message) }
         }
+    }
+    private func discard(_ root: URL) {
+        do { try FileManager.default.removeItem(at: root) }
+        catch { logger.error("Could not remove temporary update files") }
     }
     func stop() {
         timer?.invalidate(); timer = nil
+        startup?.cancel()
         if !handedOff { task?.cancel() }
+        if let prepared {
+            discard(prepared.root)
+            self.prepared = nil
+            // The temporary package belongs to this process. Recheck on the next launch.
+            UserDefaults.standard.removeObject(forKey: "updater.lastCheck")
+            record("发现新版本 \(prepared.version.version)")
+        }
         progress?.orderOut(nil)
     }
     private func checkIfDue() {
@@ -49,19 +83,28 @@ import YabaibyeCore
     }
     func check(manual: Bool = true) {
         guard !isBusy else { return }
+        background = !manual
         isBusy = true; changed?()
         task = Task { [weak self] in
             guard let self else { return }
+            var workingDirectory: URL?
             defer {
                 self.progress?.orderOut(nil); self.progress = nil; self.progressLabel = nil
-                if !self.handedOff, let root = self.workingDirectory { try? FileManager.default.removeItem(at: root) }
-                self.workingDirectory = nil; self.isBusy = false; self.changed?()
+                if !self.handedOff, let root = workingDirectory { self.discard(root) }
+                self.background = false; self.isBusy = false; self.changed?()
             }
             do {
+                if manual, let ready = self.prepared {
+                    guard self.canInstall() else { throw AppFailure("请先结束窗口练习或自检，再安装更新。") }
+                    self.prepared = nil
+                    workingDirectory = ready.root
+                    try await self.install(ready.root, version: ready.version)
+                    return
+                }
                 let root = URL(fileURLWithPath: NSTemporaryDirectory()).resolvingSymlinksInPath()
                     .appendingPathComponent("yabaibye-update-\(UUID().uuidString)")
                 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-                self.workingDirectory = root
+                workingDirectory = root
                 if manual { self.showProgress("正在检查新版本…") }
                 let release: UpdateRelease = try await self.readJSON(
                     URL(string: "https://api.github.com/repos/kenxcomp/yabaibye/releases/latest")!, root: root)
@@ -71,8 +114,12 @@ import YabaibyeCore
                 let manifest: UpdateManifest = try await self.readJSON(metadataURL, root: root)
                 try Task.checkCancellation()
                 guard let current = self.currentVersion else { throw AppFailure("当前版本信息不可用，请安装正式应用包。") }
-                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "updater.lastCheck")
-                guard let latest = UpdateVersion(version: manifest.version, build: manifest.build), latest > current else {
+                guard let latest = UpdateVersion(version: manifest.version, build: manifest.build) else {
+                    throw AppFailure("更新版本信息无效。")
+                }
+                if self.prepared?.version != latest { self.clearPrepared() }
+                guard latest > current else {
+                    self.checked()
                     self.record("已是最新版本（\(current.version)）")
                     if manual { self.showMessage("已是最新版本", "当前版本 \(current.version)（\(current.build)）。") }; return
                 }
@@ -83,53 +130,103 @@ import YabaibyeCore
                 #endif
                 guard let update = manifest.archive(release: release, current: current, architecture: architecture,
                                                    os: ProcessInfo.processInfo.operatingSystemVersion) else {
+                    self.clearPrepared()
+                    self.checked()
                     self.record("有新版本，暂不支持自动安装")
                     if manual { self.showMessage("有新版本，暂不支持自动安装", "此发布未满足签名、公证、架构或系统版本要求。请在 GitHub Releases 查看详情。") }
                     return
                 }
+                if self.prepared != nil { self.checked(); return }
                 self.record("发现新版本 \(update.version.version)")
-                self.progress?.orderOut(nil)
+                self.progressLabel?.stringValue = "正在检查安装条件…"
                 // Only release builds signed by the same Developer ID may replace this app.
-                let team = try await Task.detached { try UpdateInstaller.currentTeam() }.value
                 let installed = Bundle.main.bundleURL
-                try await Task.detached { try UpdateInstaller.verify(installed, team: team) }.value
+                guard Bundle.main.object(forInfoDictionaryKey: "YBReleaseBuild") as? Bool == true else {
+                    throw AppFailure("当前运行的是开发构建。请先从 GitHub Releases 手动安装已公证的正式版。")
+                }
+                let team = try await Task.detached { try UpdateInstaller.currentTeam() }.value
                 try Task.checkCancellation()
                 guard UpdateInstaller.validDestination(installed) else {
                     throw AppFailure("发现新版本 \(update.version.version)，请先将应用安装到 Applications 后使用自动更新。")
                 }
-                guard self.canInstall() else { throw AppFailure("请先结束窗口练习或自检，再安装更新。") }
-                let alert = NSAlert(); alert.messageText = "发现 Yabaibye \(update.version.version)（\(update.version.build)）"
-                alert.informativeText = "当前为 \(current.version)（\(current.build)）。确认后将下载、验证并替换应用，然后重新打开 Yabaibye。其他应用会保持运行。"
-                alert.addButton(withTitle: "下载并更新"); alert.addButton(withTitle: "稍后")
-                NSApp.activate(ignoringOtherApps: true)
-                guard alert.runModal() == .alertFirstButtonReturn else { return }
-                self.showProgress("正在下载并验证更新…")
-                let sumsFile = root.appendingPathComponent("SHA256SUMS")
-                try await UpdateNetwork().fetch(sumsURL, to: sumsFile, limit: 64 * 1024)
-                let sums = try String(contentsOf: sumsFile, encoding: .utf8)
-                guard let checksum = UpdateManifest.checksum(for: update.name, in: sums) else { throw AppFailure("更新包的 SHA-256 校验信息无效。") }
-                let archive = root.appendingPathComponent("update.zip")
-                try await UpdateNetwork().fetch(update.url, to: archive, limit: 128 * 1024 * 1024)
+                try await Task.detached { try UpdateInstaller.verifyInstalled(installed, team: team) }.value
                 try Task.checkCancellation()
-                self.progressLabel?.stringValue = "正在验证签名并准备安装…"
-                let plan = UpdateInstallPlan(destination: installed.path, version: update.version.version,
-                                             build: update.version.build, parentPID: getpid())
-                let helper = try await Task.detached {
-                    try UpdateInstaller.prepare(archive: archive, root: root, digest: checksum, plan: plan, team: team)
-                }.value
-                try Task.checkCancellation()
-                guard self.canInstall() else { throw AppFailure("请先结束窗口练习或自检，再安装更新。") }
-                try UpdateInstaller.launchHelper(helper)
-                self.handedOff = true
-                NSApp.terminate(nil)
-            } catch is CancellationError { }
+                let decision = try await UpdateOffer.decide(automatic: self.automaticallyChecks, manual: manual) {
+                    try await self.download(update, sumsURL: sumsURL, root: root, installed: installed, team: team, manual: manual)
+                } confirm: { downloaded in
+                    self.background = false
+                    if !self.canInstall() {
+                        if manual { self.showMessage("暂时无法安装", "请先结束窗口练习或自检，再安装更新。") }
+                        return false
+                    }
+                    return self.confirm(update.version, downloaded: downloaded)
+                }
+                self.checked()
+                switch decision {
+                case .declined: return
+                case .later:
+                    self.prepared = (root, update.version)
+                    workingDirectory = nil
+                    self.record("已下载并验证 \(update.version.version)，可直接安装")
+                    return
+                case .install:
+                    try await self.install(root, version: update.version)
+                }
+            } catch is CancellationError { self.record("更新已取消") }
             catch {
-                guard !Task.isCancelled else { return }
-                self.record("更新检查或下载失败：\(error.localizedDescription)")
-                self.logger.error("Update failed: \(error.localizedDescription, privacy: .public)")
+                guard !Task.isCancelled else { self.record("更新已取消"); return }
+                self.record("更新未完成：\(error.localizedDescription)")
+                self.logger.error("Update failed: \(error.localizedDescription, privacy: .private)")
                 if manual || self.progress != nil { self.showMessage("无法完成更新", error.localizedDescription) }
             }
         }
+    }
+    private func download(_ update: (version: UpdateVersion, name: String, url: URL),
+                          sumsURL: URL, root: URL, installed: URL, team: String, manual: Bool) async throws {
+        self.record("正在下载并验证 \(update.version.version)…")
+        if manual { self.showProgress("正在下载并验证更新…") }
+        let sumsFile = root.appendingPathComponent("SHA256SUMS")
+        try await UpdateNetwork().fetch(sumsURL, to: sumsFile, limit: 64 * 1024)
+        let sums = try String(contentsOf: sumsFile, encoding: .utf8)
+        guard let checksum = UpdateManifest.checksum(for: update.name, in: sums) else { throw AppFailure("更新包的 SHA-256 校验信息无效。") }
+        let archive = root.appendingPathComponent("update.zip")
+        try await UpdateNetwork().fetch(update.url, to: archive, limit: 128 * 1024 * 1024)
+        try Task.checkCancellation()
+        self.progressLabel?.stringValue = "正在验证签名并准备安装…"
+        let plan = UpdateInstallPlan(destination: installed.path, version: update.version.version,
+                                     build: update.version.build, parentPID: getpid())
+        try await Task.detached {
+            try UpdateInstaller.prepare(archive: archive, root: root, digest: checksum, plan: plan, team: team)
+        }.value
+    }
+    private func clearPrepared() {
+        if let prepared { discard(prepared.root); self.prepared = nil }
+    }
+    private func checked() {
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "updater.lastCheck")
+    }
+    private func confirm(_ version: UpdateVersion, downloaded: Bool) -> Bool {
+        progress?.orderOut(nil)
+        let alert = NSAlert()
+        alert.messageText = "Yabaibye \(version.version)（\(version.build)）"
+        alert.informativeText = downloaded
+            ? "更新包已下载并通过验证。现在安装并重新打开 Yabaibye？"
+            : "确认后将下载、验证并安装更新，然后重新打开 Yabaibye。"
+        alert.addButton(withTitle: downloaded ? "立即更新并重启" : "下载并更新")
+        alert.addButton(withTitle: "稍后")
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+    private func install(_ root: URL, version: UpdateVersion) async throws {
+        try Task.checkCancellation()
+        guard canInstall() else { throw AppFailure("请先结束窗口练习或自检，再安装更新。") }
+        showProgress("正在准备安装，完成后将自动重新打开…")
+        try await UpdateInstaller.launchHelper(in: root, canInstall: canInstall)
+        handedOff = true
+        UserDefaults.standard.set("\(version.version) (\(version.build))", forKey: "updater.expected")
+        // terminateLater waits in a nested AppKit loop. Leave the main queue
+        // first so AppDelegate's asynchronous termination reply can execute.
+        NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
     }
     private var currentVersion: UpdateVersion? {
         guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
@@ -160,4 +257,21 @@ import YabaibyeCore
         progress = panel; progressLabel = label; panel.center(); panel.orderFrontRegardless()
     }
     @objc private func cancelUpdate() { task?.cancel() }
+}
+
+/// Automatic checks may prepare a package, but only an explicit choice can install it.
+enum UpdateOffer {
+    enum Decision { case declined, later, install }
+
+    @MainActor static func decide(automatic: Bool, manual: Bool, download: () async throws -> Void,
+                                  confirm: (_ downloaded: Bool) -> Bool) async throws -> Decision {
+        try Task.checkCancellation()
+        if !automatic {
+            guard manual, confirm(false) else { return .declined }
+        }
+        try await download()
+        try Task.checkCancellation()
+        if automatic && !confirm(true) { return .later }
+        return .install
+    }
 }

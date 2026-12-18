@@ -53,4 +53,4 @@
 
 菜单栏状态只显示在菜单及辅助功能标签中，不设置瞬时状态的 AppKit tooltip。系统 tooltip 的退出依赖悬停生命周期，在 Mission Control 切换桌面时可残留，因此不承担切换结果通知。
 
-`UpdateController` 提供默认开启的定时检查、手动检查、确认弹窗和可取消下载。`UpdateNetwork` 限定 HTTPS GitHub 主机、重定向、超时及下载大小。`UpdateRelease` 校验正式 release 元数据、目标系统/架构、版本与 SHA-256；`UpdateArchive` 在解压前校验 ZIP 路径、条目类型和大小。`UpdateInstaller` 验证同一 Developer ID 团队、应用标识、版本与 Gatekeeper 评估；当前可写 Applications 安装才能替换。独立 helper 等待原进程正常退出，在目标卷暂存并校验后重命名替换；安装失败回退旧包。更新不触及其他应用、用户布局或辅助功能权限配置。正式发布流程保持人工触发，详见 [RELEASING](RELEASING.md)。
+`UpdateController` 提供默认开启的定时检查与后台预下载，也支持关闭后手动确认下载。用户选择稍后时，已验证的临时包由当前进程保留，菜单可以直接安装。退出时清理并安排下次启动重新检查。`UpdateNetwork` 限定 HTTPS GitHub 主机、重定向、超时及下载大小。`UpdateRelease` 校验正式 release 元数据、目标系统/架构、版本与 SHA-256；`UpdateArchive` 在解压前校验 ZIP 路径、条目类型和大小。`UpdateInstaller` 验证同一 Developer ID 团队、应用标识、版本与 Gatekeeper 评估；当前可写 Applications 安装才能替换。安装助手在 AppKit 初始化前执行。`UpdateHandoff` 在私有临时目录中传递预检结果与安装确认。只有助手复验通过并收到主进程确认后，才等待主进程退出，在目标卷暂存并校验后重命名替换。预检失败时主进程继续运行，替换失败回退旧包，重启后按预期版本和构建号提示结果。更新不触及其他应用、用户布局或辅助功能权限配置。正式发布流程保持人工触发，详见 [RELEASING](RELEASING.md)。

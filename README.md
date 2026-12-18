@@ -26,7 +26,7 @@ Looking for a **yabai alternative** with built-in hotkeys? Yabaibye combines a m
 | **Adjustable padding and gaps** | Set screen-edge padding and window spacing independently from 0–100 pt. |
 | **Window zoom and floating** | Fill the current desktop's usable area and restore it, or toggle an individual window between tiled and floating. |
 | **Layout persistence** | Remember display, Space, relative frame and custom partitions for tiled windows that can be identified after reopening. |
-| **In-app updates** | Check for stable releases and download, verify, install and relaunch after user confirmation. |
+| **In-app updates** | Download and verify stable releases in the background. Confirm to install and relaunch. |
 | **Foreground-window protection** | Attempt to raise the active window above overlapping ordinary background windows, with up to four attempts and increasing delays per obstruction episode. Recheck both app and window focus before each attempt without changing app focus or window levels. |
 
 ## Drag to split or swap
@@ -93,7 +93,7 @@ Membership persists within the same login session. With **记住窗口布局** (
 
 Application identity and hashes of accessibility window metadata identify recreated windows; raw titles and document paths are not stored. Ambiguous multi-window matches are skipped. Disconnected displays, unavailable Spaces and failed restoration preserve the saved destination. Fullscreen, shared-desktop and non-resizable windows are excluded. Menu controls let you disable memory or clear its local records.
 
-**自动检查更新** (Automatically check for updates) is on by default; **检查更新…** (Check for updates) checks manually. A stable release prompts before downloading and installing. Automatic installation requires a writable Applications location, the same Developer ID team on both bundles, notarization and download integrity checks. Ad-hoc development builds and non-notarized releases cannot be installed automatically. Yabaibye relaunches with preferences and layouts preserved. See [release details](docs/RELEASING.md).
+**自动检查并下载更新** (Automatically check for and download updates) is on by default. Yabaibye downloads and verifies eligible releases in the background. Choose **立即更新并重启** to install and relaunch, or **稍后** to keep the verified package available in the menu until you quit. With automatic checks off, **检查更新…** asks before downloading. Automatic installation requires a writable Applications location, the same Developer ID team on both bundles, notarization and download integrity checks. Ad-hoc development builds and non-notarized releases cannot be installed automatically. Yabaibye relaunches with preferences and layouts preserved. See [release details](docs/RELEASING.md).
 
 ## Default shortcuts
 

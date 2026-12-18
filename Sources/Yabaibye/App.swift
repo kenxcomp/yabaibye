@@ -19,7 +19,6 @@ import YabaibyeCore
     private let updater = UpdateController()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if UpdateInstaller.handleCommandLine() { return }
         if let index = CommandLine.arguments.firstIndex(of: "--diagnose-window-levels") {
             for argument in CommandLine.arguments.dropFirst(index + 1) {
                 guard let id = UInt32(argument) else { continue }
@@ -108,9 +107,10 @@ import YabaibyeCore
         add("查看上次自检结果…", to: menu, action: #selector(showLastSmokeTest))
         add("复制诊断信息", to: menu, action: #selector(copyDiagnostics))
         menu.addItem(.separator())
-        let update = add("检查更新…", to: menu, action: #selector(checkForUpdates))
+        let update = add(updater.menuTitle, to: menu, action: #selector(checkForUpdates))
         update.isEnabled = !updater.isBusy
-        let automatic = add("自动检查更新", to: menu, action: #selector(toggleAutomaticUpdates))
+        if updater.canCancelDownload { add("取消后台更新", to: menu, action: #selector(cancelDownload)) }
+        let automatic = add("自动检查并下载更新", to: menu, action: #selector(toggleAutomaticUpdates))
         automatic.state = updater.automaticallyChecks ? .on : .off
         add(updater.lastResult, to: menu)
         menu.addItem(.separator())
@@ -126,6 +126,7 @@ import YabaibyeCore
         else { do { try manager.start() } catch { showError(error) } }
     }
     @objc func toggleForeground() { ForegroundKeeper.enabled.toggle() }
+    @objc func cancelDownload() { updater.cancelDownload() }
     @objc func checkForUpdates() { updater.check() }
     @objc func toggleAutomaticUpdates() { updater.automaticallyChecks.toggle() }
     @objc func toggleWorkspaceMemory() { manager.setRemembersWorkspace(!manager.remembersWorkspace) }
@@ -350,6 +351,7 @@ private final class HelpDocumentView: NSView {
 @main
 struct YabaibyeApp {
     @MainActor static func main() {
+        if CommandLine.arguments.contains("--install-update") { UpdateInstaller.runHelper() }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let delegate = AppDelegate()

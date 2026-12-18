@@ -51,13 +51,15 @@ enum UpdateInstaller {
         }
         try run("/usr/sbin/spctl", ["--assess", "--type", "execute", app.path], timeout: 90)
     }
-    static func prepare(archive: URL, root: URL, digest: String, plan: UpdateInstallPlan, team: String) throws -> URL {
-        let destination = URL(fileURLWithPath: plan.destination)
+    static func verifyInstalled(_ destination: URL, team: String) throws {
         guard validDestination(destination), FileManager.default.isWritableFile(atPath: destination.deletingLastPathComponent().path),
               FileManager.default.isWritableFile(atPath: destination.path) else {
             throw AppFailure("请先将 Yabaibye 安装到可写的 Applications 文件夹；此位置需要手动更新。")
         }
-        try verify(destination, team: team)
+        do { try verify(destination, team: team) }
+        catch { throw AppFailure("当前安装的应用未通过正式版验证，请从 GitHub Releases 手动安装。") }
+    }
+    static func prepare(archive: URL, root: URL, digest: String, plan: UpdateInstallPlan, team: String) throws {
         let data = try Data(contentsOf: archive, options: .mappedIfSafe)
         guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == digest,
               UpdateArchive.isSafe(data) else { throw AppFailure("更新包校验失败或压缩包结构不安全。") }
@@ -66,38 +68,41 @@ enum UpdateInstaller {
         guard let version = UpdateVersion(version: plan.version, build: plan.build) else { throw AppFailure("更新版本无效。") }
         try verify(candidate, team: team, version: version)
         try JSONEncoder().encode(plan).write(to: root.appendingPathComponent("install.json"), options: .atomic)
-        let helper = root.appendingPathComponent("YabaibyeUpdater")
-        guard let executable = Bundle.main.executableURL else { throw AppFailure("无法定位更新助手。") }
-        try FileManager.default.copyItem(at: executable, to: helper)
-        return helper
     }
-    static func launchHelper(_ helper: URL) throws {
+
+    static func stageHelper(from installed: URL, in root: URL) throws -> URL {
+        // A detached Mach-O loses the bundle resources covered by its signature.
+        // Preserve the signed bundle, independent of the destination being replaced.
+        let copy = root.appendingPathComponent("YabaibyeUpdater.app", isDirectory: true)
+        try FileManager.default.copyItem(at: installed, to: copy)
+        try verify(copy, team: currentTeam())
+        return copy.appendingPathComponent("Contents/MacOS/Yabaibye")
+    }
+
+    @MainActor static func launchHelper(in root: URL, canInstall: () -> Bool) async throws {
+        let installed = Bundle.main.bundleURL
+        let helper = try await Task.detached { try stageHelper(from: installed, in: root) }.value
+        try Task.checkCancellation()
         let process = Process(); process.executableURL = helper; process.arguments = ["--install-update"]
         process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
         try process.run()
-    }
-    /// Call first in applicationDidFinishLaunching, before diagnostics and single-instance rejection.
-    @MainActor static func handleCommandLine() -> Bool {
-        guard CommandLine.arguments.contains("--install-update") else { return false }
-        Task.detached {
-            let root = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.deletingLastPathComponent()
-            do { try performHelper(in: root); exit(0) }
-            catch {
-                // Save a small local result for the old app to present on its next launch.
-                UserDefaults(suiteName: bundleID)?.set("自动更新未完成，已保留原版本。\(error.localizedDescription)", forKey: "updater.installError")
-                if let data = try? Data(contentsOf: root.appendingPathComponent("install.json")),
-                   let plan = try? JSONDecoder().decode(UpdateInstallPlan.self, from: data),
-                   kill(plan.parentPID, 0) != 0 {
-                    let old = URL(fileURLWithPath: plan.destination)
-                    if validDestination(old), let team = try? currentTeam(), (try? verify(old, team: team)) != nil {
-                        try? run("/usr/bin/open", ["-n", old.path], timeout: 20)
-                    }
-                }
-                exit(1)
-            }
+        do {
+            try await UpdateHandoff(root: root).authorize(whileRunning: { process.isRunning }, canInstall: canInstall)
+        } catch {
+            if process.isRunning { process.terminate() }
+            throw error
         }
-        return true
     }
+
+    // Run the standalone helper before AppKit registers a second application instance.
+    static func runHelper() -> Never {
+        let bundle = Bundle.main.bundleURL.standardizedFileURL
+        guard bundle.lastPathComponent == "YabaibyeUpdater.app" else { exit(1) }
+        let root = bundle.deletingLastPathComponent()
+        do { try performHelper(in: root); exit(0) }
+        catch { exit(1) }
+    }
+
     static func performHelper(in root: URL) throws {
         let files = FileManager.default
         let attributes = try files.attributesOfItem(atPath: root.path)
@@ -105,39 +110,57 @@ enum UpdateInstaller {
               root.deletingLastPathComponent() == URL(fileURLWithPath: NSTemporaryDirectory()).standardizedFileURL.resolvingSymlinksInPath(),
               attributes[.ownerAccountID] as? UInt32 == getuid(),
               (attributes[.posixPermissions] as? Int ?? 0) & 0o077 == 0 else { throw AppFailure("更新助手目录不安全。") }
-        let plan = try JSONDecoder().decode(UpdateInstallPlan.self, from: Data(contentsOf: root.appendingPathComponent("install.json")))
-        let destination = URL(fileURLWithPath: plan.destination)
-        guard validDestination(destination), plan.parentPID > 1, plan.parentPID != getpid(),
-              let version = UpdateVersion(version: plan.version, build: plan.build) else { throw AppFailure("更新安装目标无效。") }
-        let team = try currentTeam()
+        let handoff = UpdateHandoff(root: root)
+        let plan: UpdateInstallPlan, destination: URL, team: String, version: UpdateVersion
         let candidate = root.appendingPathComponent("Yabaibye.app")
-        try verify(candidate, team: team, version: version)
-        try verify(destination, team: team)
-        guard let installed = Bundle(url: destination),
-              let oldVersion = installed.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-              let oldBuild = installed.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
-              let oldNumber = Int(oldBuild), let old = UpdateVersion(version: oldVersion, build: oldNumber), version > old else {
-            throw AppFailure("更新版本必须高于当前已安装版本。")
-        }
-        // The app must quit normally (and save its preferences) before replacement.
-        let deadline = Date().addingTimeInterval(30)
-        while kill(plan.parentPID, 0) == 0 {
-            guard Date() < deadline else { throw AppFailure("原应用仍在运行，请退出后重试更新。") }
-            Thread.sleep(forTimeInterval: 0.1)
-        }
-        guard NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).allSatisfy({ $0.processIdentifier == getpid() }) else {
-            throw AppFailure("另一实例正在运行，请退出后重试更新。")
-        }
         do {
+            plan = try JSONDecoder().decode(UpdateInstallPlan.self, from: Data(contentsOf: root.appendingPathComponent("install.json")))
+            destination = URL(fileURLWithPath: plan.destination)
+            guard validDestination(destination), plan.parentPID > 1, plan.parentPID != getpid(),
+                  let target = UpdateVersion(version: plan.version, build: plan.build) else { throw AppFailure("更新安装目标无效。") }
+            version = target
+            team = try currentTeam()
+            try verify(candidate, team: team, version: version)
+            try verifyInstalled(destination, team: team)
+            guard let installed = Bundle(url: destination),
+                  let oldVersion = installed.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                  let oldBuild = installed.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+                  let oldNumber = Int(oldBuild), let old = UpdateVersion(version: oldVersion, build: oldNumber), version > old else {
+                throw AppFailure("更新版本必须高于当前已安装版本。")
+            }
+            try handoff.awaitPermission()
+        } catch {
+            try handoff.reportFailure(error.localizedDescription)
+            throw error
+        }
+        defer { try? files.removeItem(at: root) }
+        var rollbackHandled = false
+        do {
+            // The app must quit normally (and save its preferences) before replacement.
+            let deadline = Date().addingTimeInterval(30)
+            while kill(plan.parentPID, 0) == 0 {
+                guard Date() < deadline else { throw AppFailure("原应用仍在运行，请退出后重试更新。") }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            guard NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).allSatisfy({ $0.processIdentifier == getpid() }) else {
+                throw AppFailure("另一实例正在运行，请退出后重试更新。")
+            }
             try replace(destination: destination, candidate: candidate,
                         verify: { try verify($0, team: team, version: version) },
                         launch: { try run("/usr/bin/open", ["-n", $0.path], timeout: 20) },
-                        failed: { recordFailure($0) })
-            try? files.removeItem(at: root)
-        } catch { throw error }
+                        failed: { rollbackHandled = true; recordFailure($0) })
+        } catch {
+            if !rollbackHandled {
+                recordFailure(error)
+                if kill(plan.parentPID, 0) != 0, (try? verify(destination, team: team)) != nil {
+                    try run("/usr/bin/open", ["-n", destination.path], timeout: 20)
+                }
+            }
+            throw error
+        }
     }
     private static func recordFailure(_ error: Error) {
-        UserDefaults(suiteName: bundleID)?.set("自动更新未完成，已保留原版本。\(error.localizedDescription)", forKey: "updater.installError")
+        UserDefaults(suiteName: bundleID)?.set("自动更新未完成。\(error.localizedDescription)", forKey: "updater.installError")
     }
     /// Stage on the destination volume, then use renames so a failed install can restore the old bundle.
     static func replace(destination: URL, candidate: URL, verify: (URL) throws -> Void,
