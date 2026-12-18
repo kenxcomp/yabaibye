@@ -104,6 +104,7 @@ struct ManagedWindow {
 
 struct WindowSnapshot {
     var windows: [ManagedWindow]
+    var stageEnabled = false
     var complete = true
     var unavailableDisplays: Set<CGDirectDisplayID> = []
     func isReliable(on display: CGDirectDisplayID) -> Bool { complete && !unavailableDisplays.contains(display) }
@@ -180,14 +181,31 @@ struct WindowSnapshot {
         })
     }
     static func visible() -> [ManagedWindow] { snapshot().windows }
-    static func snapshot() -> WindowSnapshot {
+    static func snapshot(stageEnabled: Bool = StageTiling.enabled) -> WindowSnapshot {
         guard let records = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] else {
             return WindowSnapshot(windows: [], complete: false)
         }
-        let normal = records.filter { ($0[kCGWindowLayer as String] as? Int) == 0 }
+        var normal = records.filter { ($0[kCGWindowLayer as String] as? Int) == 0 }
+        var rendered: [CGWindowID: CGRect] = [:]
+        if stageEnabled {
+            // Strip previews can belong to an unresponsive app. Remove known
+            // WindowManager mirrors before trying AX so they cannot block tiling.
+            func bounds(_ record: [String: Any]) -> CGRect? {
+                guard let values = record[kCGWindowBounds as String] as? [String: Any] else { return nil }
+                return CGRect(dictionaryRepresentation: values as CFDictionary)
+            }
+            let mirrors = normal.filter { $0[kCGWindowOwnerName as String] as? String == "WindowManager" }
+                .compactMap(bounds)
+            normal.removeAll { record in
+                guard let id = record[kCGWindowNumber as String] as? CGWindowID,
+                      let rect = bounds(record) else { return false }
+                rendered[id] = rect
+                return mirrors.contains(rect)
+            }
+        }
         let ids = Set(normal.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value })
         let pids = Set(normal.compactMap { $0[kCGWindowOwnerPID as String] as? Int32 })
-        var result = WindowSnapshot(windows: [])
+        var result = WindowSnapshot(windows: [], stageEnabled: stageEnabled)
         func unavailable(_ pid: pid_t) {
             for record in normal where record[kCGWindowOwnerPID as String] as? Int32 == pid {
                 guard let bounds = record[kCGWindowBounds as String] as? [String: Any],
@@ -209,7 +227,13 @@ struct WindowSnapshot {
                 let id = YBWindowID(element)
                 if id != 0 && !ids.contains(id) { continue }
                 switch inspect(element, pid: app.processIdentifier) {
-                case .managed(let window): if ids.contains(window.id) { result.windows.append(window) }
+                case .managed(let window):
+                    guard ids.contains(window.id) else { continue }
+                    if stageEnabled {
+                        guard let rect = rendered[window.id] else { unavailable(app.processIdentifier); continue }
+                        if StageTiling.isThumbnail(rendered: rect, actual: window.frame) { continue }
+                    }
+                    result.windows.append(window)
                 case .excluded: break
                 case .unavailable: unavailable(app.processIdentifier)
                 }

@@ -10,7 +10,8 @@
 - `SpaceRouter.navigationDisplay`：以焦点窗口屏幕 UUID（无焦点窗口时由 `NSScreen.main` 回退）忽略大小写定位当前显示器；另一屏幕取列表下一项并回绕，单屏或未知当前 UUID 不猜目标。`Command.cycle` 保留 `secondary` 序列化字段以兼容用户快捷键。
 - `Spaces`：Space 快照、当前屏幕的系统左右桌面快捷键、Mission Control AX 导航、可验证的 WindowManager 桥接移窗。另一屏幕导航强制 Mission Control 定点选择并恢复原窗口焦点，避免系统 Control + 方向键切错屏幕。macOS 27 的 `mc.display` 位于 WindowManager 根节点，旧版位于 Dock 的 `mc` 容器。包括超时、取消和指针恢复。
 - `Windows`：AX 标准窗口枚举，以 CG 可见列表 + 单 Space 归属过滤，排除桌面、弹窗、全屏和共享窗口。
-- `WindowManager`：主线程串行操作，0.8 秒轮询可见窗口；仅对策略中的平铺成员协调布局，新增浮动窗口不触发重排。布局成员或工作区改变时重排，Space 操作期间暂停布局更新与新快捷键命令。
+- `WindowManager`：主线程串行操作，0.8 秒轮询可见窗口；仅对策略中的平铺成员协调布局，普通模式下新增浮动窗口不触发重排。布局成员或工作区改变时重排，Space 操作期间暂停布局更新与新快捷键命令。
+- `StageTiling`：读取 `com.apple.WindowManager` 的 `GloballyEnabled`。侧栏缩略图可能沿用原窗口 ID，先排除和系统预览同位置同尺寸的记录，再比较 CG 渲染尺寸与 AX 原尺寸。这是依赖系统行为的启发式判断。每个显示器的当前 Space 按可管理窗口数决定单窗左侧预留，只有平铺成员参与分区。模式切换使已应用布局失效。每个 Space 在内存中按平铺成员集合保留最近 32 个分区，普通分区树单独持久化，工作区记忆仍按 Space 恢复。
 - `WindowTilingPolicy`：记录本登录会话的显式平铺成员，未知窗口默认浮动。首次建立基线通过 `Windows.existingWindowIDs()` 纳入已有窗口，含其他 Space 和最小化窗口；之后仅显式切换修改成员，暂时不可见不删除归属。停止 / 重启管理保留策略，新登录会话重新建立基线；WorkspaceMemory 恢复稳定窗口记录后，覆盖对应成员状态，并恢复 `originalFrames`。
 - `Hotkeys`：Carbon `RegisterEventHotKey`，不是全局键盘录制；注册任一键失败便整体撤销。
 - `AppDelegate`：菜单栏、授权入口、登录项、诊断与首次使用说明。

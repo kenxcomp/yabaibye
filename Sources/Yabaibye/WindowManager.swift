@@ -16,7 +16,11 @@ import YabaibyeCore
     private var workspaceMemory: WorkspaceMemory?
     private var isLayingOut = false
     private var pendingCommand: Command?
-    private var layouts: [UInt64: TileLayout] = [:]
+    private var activeStages: [UInt64: TileLayout] = [:]
+    private var layouts: [UInt64: TileLayout] { stageEnabled ? activeStages : normalLayouts }
+    private var normalLayouts: [UInt64: TileLayout] = [:]
+    private var stages = StageLayouts()
+    private var stageEnabled = false
     private var persistence: LayoutPersistence?
     private var layoutDisplays: [UInt64: String] = [:]
     private var tiledWindows: [UInt64: [ManagedWindow]] = [:]
@@ -124,9 +128,16 @@ import YabaibyeCore
         ShortcutPreferences.save(bindings)
         report(enabled ? "快捷键已保存并生效" : "快捷键已保存，启用管理后生效")
     }
-    private func persist(_ space: UInt64) {
-        guard let layout = layouts[space], let display = layoutDisplays[space] else { return }
-        persistence?.save(layout, display: display, space: space)
+    private func save(_ layout: TileLayout, space: UInt64) {
+        if stageEnabled {
+            activeStages[space] = layout
+            stages.save(layout, space: space)
+        } else {
+            normalLayouts[space] = layout
+            if let display = layoutDisplays[space] {
+                persistence?.save(layout, display: display, space: space)
+            }
+        }
     }
     func start() throws {
         guard !enabled else { return }
@@ -158,7 +169,7 @@ import YabaibyeCore
         if enabled, !busy, !isLayingOut, !isRemembering, let memory = workspaceMemory,
            let policy = tilingPolicy, let displays = try? spaces.snapshot() {
             memory.captureOnly(displays: displays, policy: policy, originalFrames: originalFrames,
-                layouts: layouts, excluded: Set(zoomed.values.map { $0.window.identity }))
+                layouts: normalLayouts, excluded: Set(zoomed.values.map { $0.window.identity }))
         }
         drag.stop()
         task?.cancel(); task = nil
@@ -284,7 +295,7 @@ import YabaibyeCore
             workspaceTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 let result = await memory.reconcile(displays: displays, policy: policy,
-                    originalFrames: self.originalFrames, layouts: self.layouts, excluded: excluded)
+                    originalFrames: self.originalFrames, layouts: self.normalLayouts, excluded: excluded)
                 guard !Task.isCancelled, self.enabled, generation == self.workspaceGeneration else { return }
                 self.isRemembering = false; self.workspaceTask = nil
                 self.tilingPolicy = result.policy
@@ -293,7 +304,7 @@ import YabaibyeCore
                 self.pendingRestorations = result.pendingWindows
                 if let notice = result.notice { self.report(notice) }
                 for (space, layout) in result.restoredLayouts {
-                    self.layouts[space] = layout
+                    self.normalLayouts[space] = layout
                     self.applications.removeValue(forKey: space)
                 }
                 self.refresh(force: force, reconcileWorkspace: false)
@@ -305,6 +316,12 @@ import YabaibyeCore
         }
         let snapshot = snapshotProvider()
         guard snapshot.complete else { return }
+        if stageEnabled != snapshot.stageEnabled {
+            stageEnabled = snapshot.stageEnabled
+            activeStages.removeAll()
+            applications.removeAll()
+            tiledWindows.removeAll()
+        }
         let windows = snapshot.windows.filter { allowedWindows?.contains($0.identity) ?? true }
         var memberships: [UInt32: [UInt64]] = [:]
         // A failed Space lookup must never be interpreted as a window leaving its tile.
@@ -348,23 +365,34 @@ import YabaibyeCore
                     applications.removeValue(forKey: display.current)
                 }
             }
-            let members = windows.filter {
-                !pendingRestorations.contains($0.identity) && tilingPolicy?.isTiled($0.identity) == true && memberships[$0.id] == [display.current] && Windows.screen(for: $0.frame)?.displayID == screen.displayID
+            let visible = windows.filter {
+                memberships[$0.id] == [display.current] && Windows.screen(for: $0.frame)?.displayID == screen.displayID
             }
+            let members = visible.filter {
+                !pendingRestorations.contains($0.identity) && tilingPolicy?.isTiled($0.identity) == true
+            }
+            let bounds = stageEnabled
+                ? StageTiling.bounds(screen.axVisibleFrame, windowCount: visible.count)
+                : screen.axVisibleFrame
             tiledWindows[display.current] = members
             let ids = members.map(\.identity).sorted()
             layoutDisplays[display.current] = display.uuid
-            var layout = layouts[display.current] ?? persistence?.layout(display: display.uuid, space: display.current) ?? TileLayout(ids: ids)
-            layout.reconcile(ids)
-            if !hasPending {
-                layouts[display.current] = layout
-                persist(display.current)
+            let normal = normalLayouts[display.current] ?? persistence?.layout(display: display.uuid, space: display.current)
+            var layout: TileLayout
+            if stageEnabled {
+                layout = stages.layout(space: display.current, ids: ids, fallback: normal)
+            } else {
+                layout = normal ?? TileLayout(ids: ids)
+                layout.reconcile(ids)
             }
-            let signature = "\(screen.axVisibleFrame)@\(spacing.padding):\(spacing.gap)"
+            if !hasPending {
+                save(layout, space: display.current)
+            }
+            let signature = "\(bounds)@\(spacing.padding):\(spacing.gap)"
             guard applications[display.current, default: LayoutApplication()].needsApply(layout, signature: signature,
                         now: Date.timeIntervalSinceReferenceDate, force: force) else { continue }
             var requests: [(AXUIElement, CGRect)] = []
-            let frames = layout.frames(in: screen.axVisibleFrame, gap: CGFloat(spacing.gap), padding: CGFloat(spacing.padding))
+            let frames = layout.frames(in: bounds, gap: CGFloat(spacing.gap), padding: CGFloat(spacing.padding))
             for window in members {
                 guard let frame = frames[window.identity] else { continue }
                 if originalFrames[window.identity] == nil { originalFrames[window.identity] = window.frame }
@@ -430,8 +458,7 @@ import YabaibyeCore
         let frames = layout.ids.compactMap { geometry[$0] }
         guard let next = Layout.neighbor(of: index, direction: direction, frames: frames) else { report("该方向没有平铺窗口"); return }
         layout.drop(window.identity, onto: layout.ids[next], zone: .center)
-        layouts[space] = layout
-        persist(space)
+        save(layout, space: space)
         report("已交换窗口位置")
     }
     private func captureDrag(at point: CGPoint) -> TileDragContext? {
@@ -454,8 +481,7 @@ import YabaibyeCore
         guard validateDrag(context) else { return }
         if let target, let zone, var layout = layouts[context.space],
            layout.drop(context.source.identity, onto: target, zone: zone) {
-            layouts[context.space] = layout
-            persist(context.space)
+            save(layout, space: context.space)
             report(zone == .center ? "已交换窗口位置" : "已重新分区平铺")
         }
         // Dropping outside a tile returns the source to its existing tile.

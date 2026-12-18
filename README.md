@@ -81,7 +81,9 @@ Keep SIP enabled. Yabaibye does not require an administrator daemon, kernel exte
 
 ## Which windows are tiled?
 
-When Yabaibye first establishes a baseline in a login session, existing windows are enrolled for tiling, including those on other Spaces or currently minimized. Windows created afterward float by default: Yabaibye keeps their application-provided position and size and does not rearrange the tiled windows for them. Press **Option+T** to add the focused window to tiling or make it floating.
+When Yabaibye first establishes a baseline in a login session, existing windows are enrolled for tiling, including those on other Spaces or currently minimized. Windows created afterward float by default: Yabaibye keeps their application-provided position and size and leaves existing tiles in place in standard desktop mode. Press **Option+T** to add the focused window to tiling or make it floating.
+
+**Stage Manager** tiles the active group independently on each Space. Switching groups or pressing **Option+T** lays out only the active group. A single manageable window leaves 200 points on the left for recent apps, capped at a quarter of the available width. Groups with multiple windows use the full available area with your usual padding and gaps. Floating windows count toward group size and stay floating.
 
 Membership persists within the same login session. With **记住窗口布局** (Remember window layouts) enabled, stable records also restore matched windows after an application restart or a new login, including their pre-tiling floating frame. Unrecognized new windows retain the normal baseline behavior. The grid rules apply only to tiled windows.
 
