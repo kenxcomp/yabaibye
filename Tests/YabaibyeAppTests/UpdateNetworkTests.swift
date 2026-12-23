@@ -3,7 +3,7 @@ import XCTest
 
 private final class StubProtocol: URLProtocol {
     struct Reply { var status = 200; var headers: [String: String] = [:]; var chunks: [Data] = []; var redirect: URL?; var hangs = false }
-    nonisolated(unsafe) static var reply = Reply()
+    static var reply = Reply()
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -58,6 +58,10 @@ final class UpdateNetworkTests: XCTestCase {
         XCTAssertTrue(missing.contains("404"), missing)
         let limited = await failure(.init(status: 403, headers: ["X-RateLimit-Remaining": "0"]))
         XCTAssertTrue(limited.contains("上限"), limited)
+        let throttled = await failure(.init(status: 403, headers: ["Retry-After": "60", "X-RateLimit-Remaining": "9"]))
+        XCTAssertTrue(throttled.contains("上限"), throttled)
+        let forbidden = await failure(.init(status: 403))
+        XCTAssertTrue(forbidden.contains("403"), forbidden)
         let declared = await failure(.init(headers: ["Content-Length": "5"], chunks: [Data("abcde".utf8)]), limit: 4)
         XCTAssertTrue(declared.contains("大小"), declared)
         let undeclared = await failure(.init(chunks: [Data("abcde".utf8)]), limit: 4)

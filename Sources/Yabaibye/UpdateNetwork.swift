@@ -1,6 +1,7 @@
 import Foundation
 
 /// Bounds both metadata and payload transfers, including every redirect hop.
+/// Each instance performs one transfer.
 final class UpdateNetwork: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let protocolClasses: [AnyClass]?
     private let lock = NSLock()
@@ -22,6 +23,7 @@ final class UpdateNetwork: NSObject, URLSessionDataDelegate, @unchecked Sendable
     func fetch(_ url: URL, to destination: URL, limit: Int,
                progress: (@Sendable (_ received: Int, _ expected: Int) -> Void)? = nil) async throws {
         guard Self.allows(url) else { throw AppFailure("更新下载地址不受信任。") }
+        precondition(output == nil && outcome == nil, "UpdateNetwork performs one transfer per instance")
         self.limit = limit; self.progress = progress
         _ = FileManager.default.createFile(atPath: destination.path, contents: nil, attributes: [.posixPermissions: 0o600])
         output = try FileHandle(forWritingTo: destination)
@@ -55,8 +57,10 @@ final class UpdateNetwork: NSObject, URLSessionDataDelegate, @unchecked Sendable
         waiting?.resume(with: result)
     }
     private static func failure(for response: HTTPURLResponse) -> AppFailure {
-        let exhausted = response.statusCode == 403 && response.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0"
-        if response.statusCode == 429 || exhausted {
+        // GitHub also answers 403 for its primary and secondary (Retry-After) limits.
+        let throttled = response.statusCode == 403 && (response.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0" ||
+                                                       response.value(forHTTPHeaderField: "Retry-After") != nil)
+        if response.statusCode == 429 || throttled {
             return AppFailure("GitHub 对当前网络的访问次数已达上限，请稍后重试。")
         }
         return AppFailure("更新服务器返回错误（HTTP \(response.statusCode)），请稍后重试。")
