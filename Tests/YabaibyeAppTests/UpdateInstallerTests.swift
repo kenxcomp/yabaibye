@@ -55,4 +55,17 @@ final class UpdateInstallerTests: XCTestCase {
         }
         try body(old, new)
     }
+
+    func testCancellationStopsBlockingTool() async throws {
+        // The second tool ignores SIGTERM.
+        for (tool, arguments) in [("/bin/sleep", ["20"]), ("/bin/sh", ["-c", "trap '' TERM; while :; do :; done"])] {
+            let started = Date()
+            let task = Task { try await UpdateInstaller.offMain { try UpdateInstaller.run(tool, arguments, timeout: 20) } }
+            try await Task.sleep(nanoseconds: 200_000_000)
+            task.cancel()
+            do { try await task.value; XCTFail("Cancelled tool should stop") }
+            catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+            XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        }
+    }
 }
