@@ -8,6 +8,8 @@ import YabaibyeCore
     private var task: Task<Void, Never>?
     private var progress: NSPanel?
     private var progressLabel: NSTextField?
+    private var progressBar: NSProgressIndicator?
+    private var isDownloading = false
     private var startup: Task<Void, Never>?
     private var prepared: (root: URL, version: UpdateVersion)?
     var canCancelDownload: Bool { background && isBusy }
@@ -89,7 +91,7 @@ import YabaibyeCore
             guard let self else { return }
             var workingDirectory: URL?
             defer {
-                self.progress?.orderOut(nil); self.progress = nil; self.progressLabel = nil
+                self.progress?.orderOut(nil); self.progress = nil; self.progressLabel = nil; self.progressBar = nil
                 if !self.handedOff, let root = workingDirectory { self.discard(root) }
                 self.background = false; self.isBusy = false; self.changed?()
             }
@@ -190,8 +192,14 @@ import YabaibyeCore
         let sums = try String(contentsOf: sumsFile, encoding: .utf8)
         guard let checksum = UpdateManifest.checksum(for: update.name, in: sums) else { throw AppFailure("更新包的 SHA-256 校验信息无效。") }
         let archive = root.appendingPathComponent("update.zip")
-        try await UpdateNetwork().fetch(update.url, to: archive, limit: 128 * 1024 * 1024)
+        isDownloading = true
+        defer { isDownloading = false }
+        try await UpdateNetwork().fetch(update.url, to: archive, limit: 128 * 1024 * 1024) { [weak self] received, expected in
+            Task { @MainActor in self?.showDownloaded(received, of: expected) }
+        }
+        isDownloading = false
         try Task.checkCancellation()
+        progressBar?.isIndeterminate = true; progressBar?.startAnimation(nil)
         self.progressLabel?.stringValue = "正在验证签名并准备安装…"
         let plan = UpdateInstallPlan(destination: installed.path, version: update.version.version,
                                      build: update.version.build, parentPID: getpid())
@@ -244,6 +252,13 @@ import YabaibyeCore
         let alert = NSAlert(); alert.messageText = title; alert.informativeText = message
         alert.addButton(withTitle: "好"); NSApp.activate(ignoringOtherApps: true); alert.runModal()
     }
+    private func showDownloaded(_ received: Int, of expected: Int) {
+        // A late callback must not replace the verification or installation status.
+        guard isDownloading, let progressBar else { return }
+        progressBar.stopAnimation(nil); progressBar.isIndeterminate = false
+        progressBar.maxValue = Double(expected); progressBar.doubleValue = Double(received)
+        progressLabel?.stringValue = "正在下载更新… \(min(100, received * 100 / expected))%"
+    }
     private func showProgress(_ message: String) {
         if let progress { progressLabel?.stringValue = message; progress.orderFrontRegardless(); return }
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 380, height: 125),
@@ -254,7 +269,7 @@ import YabaibyeCore
         indicator.style = .bar; indicator.isIndeterminate = true; indicator.startAnimation(nil)
         let cancel = NSButton(title: "取消", target: self, action: #selector(cancelUpdate)); cancel.frame = NSRect(x: 280, y: 10, width: 80, height: 30)
         panel.contentView?.addSubview(label); panel.contentView?.addSubview(indicator); panel.contentView?.addSubview(cancel)
-        progress = panel; progressLabel = label; panel.center(); panel.orderFrontRegardless()
+        progress = panel; progressLabel = label; progressBar = indicator; panel.center(); panel.orderFrontRegardless()
     }
     @objc private func cancelUpdate() { task?.cancel() }
 }

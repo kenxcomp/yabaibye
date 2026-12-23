@@ -48,7 +48,7 @@ Drop in the **center** to swap, or at the **top, bottom, left, or right edge** t
 
 ### Download and install
 
-Download the [notarized 0.1.3 (4) DMG or ZIP](https://github.com/kenxcomp/yabaibye/releases/tag/v0.1.3%2B4). This optimized universal Release build for Apple Silicon and Intel is signed with Developer ID and notarized by Apple. Other releases may have different signing status: the GitHub Actions Release workflow currently produces explicitly labeled, non-notarized packages. Check each release's notes and `release.json`. Local runtime validation covers Apple Silicon; Intel and every supported macOS version have not been individually tested.
+Download the [notarized 0.1.9 (10) DMG or ZIP](https://github.com/kenxcomp/yabaibye/releases/tag/v0.1.9%2B10). This optimized universal Release build for Apple Silicon and Intel is signed with Developer ID and notarized by Apple. Other releases may have different signing status: the GitHub Actions Release workflow currently produces explicitly labeled, non-notarized packages. Check each release's notes and `release.json`. Local runtime validation covers Apple Silicon; Intel and every supported macOS version have not been individually tested.
 
 Drag `Yabaibye.app` into **Applications**, open it, grant Accessibility access and enable window management. The main window shows the actual version/build and **登录时启动** (Start at login). Enable it there; if macOS approval is required, the app opens Login Items settings and shows a pending status until approval. This starts the app after user login, not before login as a system daemon.
 
@@ -94,6 +94,8 @@ Membership persists within the same login session. With **记住窗口布局** (
 Application identity and hashes of accessibility window metadata identify recreated windows; raw titles and document paths are not stored. Ambiguous multi-window matches are skipped. Disconnected displays, unavailable Spaces and failed restoration preserve the saved destination. Fullscreen, shared-desktop and non-resizable windows are excluded. Menu controls let you disable memory or clear its local records.
 
 **自动检查并下载更新** (Automatically check for and download updates) is on by default. Yabaibye downloads and verifies eligible releases in the background. Choose **立即更新并重启** to install and relaunch, or **稍后** to keep the verified package available in the menu until you quit. With automatic checks off, **检查更新…** asks before downloading. Automatic installation requires a writable Applications location, the same Developer ID team on both bundles, notarization and download integrity checks. Ad-hoc development builds and non-notarized releases cannot be installed automatically. Yabaibye relaunches with preferences and layouts preserved. See [release details](docs/RELEASING.md).
+
+> **Upgrading from 0.1.4–0.1.8 requires one manual install.** The updater in those versions hangs at the install step: the progress bar keeps spinning and the app is neither replaced nor relaunched. Force quit Yabaibye, download the [latest release](https://github.com/kenxcomp/yabaibye/releases/latest) and replace the app in Applications. Preferences and layouts are kept, and in-app updates work from 0.1.9 onward.
 
 ## Default shortcuts
 
@@ -150,7 +152,7 @@ It enlarges the active window within the current desktop's usable area using the
 
 ### Where can I download it or install it with Homebrew?
 
-Download the [notarized 0.1.3 (4) release](https://github.com/kenxcomp/yabaibye/releases/tag/v0.1.3%2B4). There is no Homebrew formula/cask. GitHub Actions Release packages and [CI development artifacts](https://github.com/kenxcomp/yabaibye/actions/workflows/ci.yml) are currently not notarized; their labels distinguish them from notarized releases.
+Download the [notarized 0.1.9 (10) release](https://github.com/kenxcomp/yabaibye/releases/tag/v0.1.9%2B10). There is no Homebrew formula/cask. GitHub Actions Release packages and [CI development artifacts](https://github.com/kenxcomp/yabaibye/actions/workflows/ci.yml) are currently not notarized; their labels distinguish them from notarized releases.
 
 ## Documentation and contributing
 

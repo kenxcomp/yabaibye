@@ -60,6 +60,8 @@
 
 **自动检查并下载更新** 默认开启。发现可安装的正式版后，应用会在后台下载并验证，点 **立即更新并重启** 即可安装。选 **稍后** 可在本次运行期间从菜单直接安装。关闭自动检查后，手动点击 **检查更新…** 并确认才会下载。自动安装要求应用已安装在 Applications、目录可写，且当前包与新包均为同一开发者的 Developer ID 签名；新包须通过公证和下载完整性验证。开发临时签名包和未经公证的发布不会自动安装。安装后重新启动 Yabaibye，偏好和布局保留；发布与安全细节见 [打包说明](docs/RELEASING.md)。
 
+> **从 0.1.4–0.1.8 升级需要手动安装一次。** 这些版本的更新器会在安装阶段卡住，进度条一直转动，不会替换或重启应用。请强制退出 Yabaibye，从 [最新发布](https://github.com/kenxcomp/yabaibye/releases/latest) 下载并替换 Applications 中的应用。偏好与布局会保留，0.1.9 起可正常自动更新。
+
 ## 留白与前台窗口
 
 菜单栏 → **平铺留白…**（说明窗口也有入口）：屏幕边缘留白和窗口间距独立调整，范围 0–100 pt，默认各 10 pt。支持滑块、数值输入和无留白/默认/宽松预设，预览即时更新，设置自动保存并在下次启动恢复。应用于所有屏幕与 Space 的平铺布局，保留分区结构；浮动窗口不变。拖动中或正在调整几何时延后应用，空间不足时会缩小留白以保持窗口在屏幕内。
@@ -70,7 +72,7 @@
 
 ## 构建与启动
 
-下载 [已公证的 0.1.3 (4) DMG 或 ZIP](https://github.com/kenxcomp/yabaibye/releases/tag/v0.1.3%2B4)，将 `Yabaibye.app` 拖到 **Applications（应用程序）** 后打开。该版本为 Apple Silicon / Intel 通用架构的优化 Release 构建，使用 Developer ID 签名并通过 Apple 公证。其他发布的签名状态以各自说明及 `release.json` 为准：GitHub Actions 的 Release 工作流目前仍生成明确标注的未公证包。本机运行验证为 Apple Silicon，不代表 Intel 或全部 macOS 14+ 系统均已实测。
+下载 [已公证的 0.1.9 (10) DMG 或 ZIP](https://github.com/kenxcomp/yabaibye/releases/tag/v0.1.9%2B10)，将 `Yabaibye.app` 拖到 **Applications（应用程序）** 后打开。该版本为 Apple Silicon / Intel 通用架构的优化 Release 构建，使用 Developer ID 签名并通过 Apple 公证。其他发布的签名状态以各自说明及 `release.json` 为准：GitHub Actions 的 Release 工作流目前仍生成明确标注的未公证包。本机运行验证为 Apple Silicon，不代表 Intel 或全部 macOS 14+ 系统均已实测。
 
 主窗口现在直接显示版本、构建号与 **登录时启动** 状态。点击“开启登录启动”；若系统要求批准，应用会打开登录项设置并显示“等待系统批准”，返回应用后刷新。它在用户登录 macOS 后启动，不是登录前的系统服务。
 
