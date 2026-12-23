@@ -13,7 +13,9 @@ import YabaibyeCore
     private var startup: Task<Void, Never>?
     private var prepared: (root: URL, version: UpdateVersion)?
     var canCancelDownload: Bool { background && isBusy }
-    func cancelDownload() { if canCancelDownload { task?.cancel() } }
+    func cancelDownload() { if canCancelDownload { cancelByUser() } }
+    /// Quitting also cancels the task but must stay due, so only an explicit choice waits for the next daily check.
+    private func cancelByUser() { checked(); task?.cancel() }
     private var background = false
     var menuTitle: String {
         if let version = prepared?.version { return "立即更新到 \(version.version) 并重启" }
@@ -146,12 +148,12 @@ import YabaibyeCore
                 guard Bundle.main.object(forInfoDictionaryKey: "YBReleaseBuild") as? Bool == true else {
                     throw AppFailure("当前运行的是开发构建。请先从 GitHub Releases 手动安装已公证的正式版。")
                 }
-                let team = try await Task.detached { try UpdateInstaller.currentTeam() }.value
+                let team = try await UpdateInstaller.offMain { try UpdateInstaller.currentTeam() }
                 try Task.checkCancellation()
                 guard UpdateInstaller.validDestination(installed) else {
                     throw AppFailure("发现新版本 \(update.version.version)，请先将应用安装到 Applications 后使用自动更新。")
                 }
-                try await Task.detached { try UpdateInstaller.verifyInstalled(installed, team: team) }.value
+                try await UpdateInstaller.offMain { try UpdateInstaller.verifyInstalled(installed, team: team) }
                 try Task.checkCancellation()
                 let decision = try await UpdateOffer.decide(automatic: self.automaticallyChecks, manual: manual) {
                     try await self.download(update, sumsURL: sumsURL, root: root, installed: installed, team: team, manual: manual)
@@ -162,7 +164,7 @@ import YabaibyeCore
                         return false
                     }
                     return self.confirm(update.version, downloaded: downloaded)
-                }
+                } packageFailed: { self.checked() }
                 self.checked()
                 switch decision {
                 case .declined: return
@@ -203,9 +205,9 @@ import YabaibyeCore
         self.progressLabel?.stringValue = "正在验证签名并准备安装…"
         let plan = UpdateInstallPlan(destination: installed.path, version: update.version.version,
                                      build: update.version.build, parentPID: getpid())
-        try await Task.detached {
+        try await UpdateInstaller.offMain {
             try UpdateInstaller.prepare(archive: archive, root: root, digest: checksum, plan: plan, team: team)
-        }.value
+        }
     }
     private func clearPrepared() {
         if let prepared { discard(prepared.root); self.prepared = nil }
@@ -254,7 +256,7 @@ import YabaibyeCore
     }
     private func showDownloaded(_ received: Int, of expected: Int) {
         // A late callback must not replace the verification or installation status.
-        guard isDownloading, let progressBar else { return }
+        guard isDownloading, task?.isCancelled != true, let progressBar else { return }
         progressBar.stopAnimation(nil); progressBar.isIndeterminate = false
         progressBar.maxValue = Double(expected); progressBar.doubleValue = Double(received)
         progressLabel?.stringValue = "正在下载更新… \(min(100, received * 100 / expected))%"
@@ -267,11 +269,15 @@ import YabaibyeCore
         let label = NSTextField(labelWithString: message); label.frame = NSRect(x: 22, y: 78, width: 340, height: 20)
         let indicator = NSProgressIndicator(frame: NSRect(x: 22, y: 50, width: 336, height: 18))
         indicator.style = .bar; indicator.isIndeterminate = true; indicator.startAnimation(nil)
-        let cancel = NSButton(title: "取消", target: self, action: #selector(cancelUpdate)); cancel.frame = NSRect(x: 280, y: 10, width: 80, height: 30)
+        let cancel = NSButton(title: "取消", target: self, action: #selector(cancelUpdate(_:))); cancel.frame = NSRect(x: 280, y: 10, width: 80, height: 30)
         panel.contentView?.addSubview(label); panel.contentView?.addSubview(indicator); panel.contentView?.addSubview(cancel)
         progress = panel; progressLabel = label; progressBar = indicator; panel.center(); panel.orderFrontRegardless()
     }
-    @objc private func cancelUpdate() { task?.cancel() }
+    @objc private func cancelUpdate(_ sender: NSButton) {
+        sender.isEnabled = false
+        progressLabel?.stringValue = "正在取消…"
+        cancelByUser()
+    }
 }
 
 /// Automatic checks may prepare a package, but only an explicit choice can install it.
@@ -279,12 +285,18 @@ enum UpdateOffer {
     enum Decision { case declined, later, install }
 
     @MainActor static func decide(automatic: Bool, manual: Bool, download: () async throws -> Void,
-                                  confirm: (_ downloaded: Bool) -> Bool) async throws -> Decision {
+                                  confirm: (_ downloaded: Bool) -> Bool,
+                                  packageFailed: () -> Void = {}) async throws -> Decision {
         try Task.checkCancellation()
         if !automatic {
             guard manual, confirm(false) else { return .declined }
         }
-        try await download()
+        do { try await download() }
+        catch {
+            // A bad package fails the same way every time. Without this the hourly timer downloads it again.
+            if !Task.isCancelled { packageFailed() }
+            throw error
+        }
         try Task.checkCancellation()
         if automatic && !confirm(true) { return .later }
         return .install

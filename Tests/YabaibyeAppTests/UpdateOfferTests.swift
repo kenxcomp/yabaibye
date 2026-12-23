@@ -53,4 +53,21 @@ final class UpdateOfferTests: XCTestCase {
             XCTFail("Failure should reach caller")
         } catch { XCTAssertEqual(error.localizedDescription, "verification failed") }
     }
+
+    @MainActor func testOnlyPackageFailureWaitsForNextDailyCheck() async {
+        var deferred = 0
+        _ = try? await UpdateOffer.decide(automatic: true, manual: false) {
+            throw AppFailure("verification failed")
+        } confirm: { _ in true } packageFailed: { deferred += 1 }
+        XCTAssertEqual(deferred, 1)
+
+        let quitting = Task { @MainActor in
+            _ = try await UpdateOffer.decide(automatic: true, manual: false) {
+                withUnsafeCurrentTask { $0?.cancel() }
+                throw CancellationError()
+            } confirm: { _ in true } packageFailed: { deferred += 1 }
+        }
+        _ = try? await quitting.value
+        XCTAssertEqual(deferred, 1, "Quitting must leave the update due")
+    }
 }

@@ -57,6 +57,7 @@ enum UpdateInstaller {
             throw AppFailure("请先将 Yabaibye 安装到可写的 Applications 文件夹；此位置需要手动更新。")
         }
         do { try verify(destination, team: team) }
+        catch is CancellationError { throw CancellationError() }
         catch { throw AppFailure("当前安装的应用未通过正式版验证，请从 GitHub Releases 手动安装。") }
     }
     static func prepare(archive: URL, root: URL, digest: String, plan: UpdateInstallPlan, team: String) throws {
@@ -81,7 +82,7 @@ enum UpdateInstaller {
 
     @MainActor static func launchHelper(in root: URL, canInstall: () -> Bool) async throws {
         let installed = Bundle.main.bundleURL
-        let helper = try await Task.detached { try stageHelper(from: installed, in: root) }.value
+        let helper = try await offMain { try stageHelper(from: installed, in: root) }
         try Task.checkCancellation()
         let process = Process(); process.executableURL = helper; process.arguments = ["--install-update"]
         process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
@@ -186,15 +187,29 @@ enum UpdateInstaller {
             throw error
         }
     }
+    /// Runs blocking work off the main actor and forwards cancellation, which a bare detached task ignores.
+    static func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        let task = Task.detached { try work() }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+    /// Wait for the exit so a killed tool cannot write into a directory that is being removed.
+    private static func stop(_ process: Process) {
+        process.terminate()
+        for attempt in 0..<40 where process.isRunning {
+            if attempt == 4 { kill(process.processIdentifier, SIGKILL) }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+    }
     static func run(_ executable: String, _ arguments: [String], timeout: TimeInterval) throws {
         let process = Process(); process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
         process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+        try Task.checkCancellation()
         try process.run()
         let deadline = Date().addingTimeInterval(timeout)
         while process.isRunning {
+            if Task.isCancelled { stop(process); throw CancellationError() }
             if Date() >= deadline {
-                process.terminate(); Thread.sleep(forTimeInterval: 0.2)
-                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                stop(process)
                 throw AppFailure("更新校验或安装步骤超时，请重试。")
             }
             Thread.sleep(forTimeInterval: 0.05)
